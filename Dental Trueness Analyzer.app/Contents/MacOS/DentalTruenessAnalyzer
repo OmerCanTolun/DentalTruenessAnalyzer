@@ -1,0 +1,64 @@
+#!/bin/bash
+# Dental Trueness Analyzer başlatıcısı
+# İlk açılışta ~/Library/Application Support/DentalTruenessAnalyzer içine bir Python ortamı kurar,
+# sonraki açılışlarda doğrudan programı başlatır.
+APP_CONTENTS="$(cd "$(dirname "$0")/.." && pwd)"
+SRC="$APP_CONTENTS/Resources/app"
+SUPPORT="$HOME/Library/Application Support/DentalTruenessAnalyzer"
+VENV="$SUPPORT/venv"
+LOG_DIR="$HOME/Library/Logs/DentalTruenessAnalyzer"
+LOG="$LOG_DIR/launcher.log"
+mkdir -p "$SUPPORT" "$LOG_DIR"
+exec >>"$LOG" 2>&1
+echo "===== $(date) ====="
+export PATH="/opt/homebrew/bin:/usr/local/bin:/Library/Frameworks/Python.framework/Versions/Current/bin:$PATH"
+
+alert() {  # $1 = mesaj
+  /usr/bin/osascript -e "display dialog \"$1\" with title \"Dental Trueness Analyzer\" buttons {\"Tamam / OK\"} default button 1 with icon caution" >/dev/null 2>&1
+}
+
+# Uygun Python'u bul (3.10 – 3.13)
+PY=""
+for cand in python3.12 python3.11 python3.13 python3.10 python3 /usr/bin/python3; do
+  P="$(command -v "$cand" 2>/dev/null)" || continue
+  if "$P" -c 'import sys; sys.exit(0 if (3,10) <= sys.version_info[:2] <= (3,13) else 1)' 2>/dev/null; then
+    PY="$P"; break
+  fi
+done
+echo "Python: ${PY:-bulunamadı}"
+
+if [ -z "$PY" ] && [ ! -x "$VENV/bin/python" ]; then
+  /usr/bin/osascript \
+    -e 'display dialog "Python 3.10–3.13 bulunamadı.\n\npython.org adresinden macOS için Python 3.12 indirip kurun, sonra uygulamayı yeniden açın.\n\nPython 3.10–3.13 not found. Please install Python 3.12 from python.org." with title "Dental Trueness Analyzer" buttons {"Kapat / Close", "python.org"} default button 2 with icon caution' \
+    -e 'if button returned of result is "python.org" then open location "https://www.python.org/downloads/macos/"' >/dev/null 2>&1
+  exit 1
+fi
+
+# Ortam yoksa veya gereksinimler değiştiyse (yeni sürüm) kur
+STAMP="$SUPPORT/requirements.stamp"
+REQ_SUM="$(/sbin/md5 -q "$SRC/requirements.txt" 2>/dev/null || cat "$SRC/requirements.txt")"
+if [ ! -x "$VENV/bin/python" ] || [ "$(cat "$STAMP" 2>/dev/null)" != "$REQ_SUM" ]; then
+  echo "Kurulum başlıyor"
+  /usr/bin/osascript -e 'display dialog "İlk kurulum yapılıyor (3–10 dakika, internet bağlantısı gerekir).\nKurulum bitince program kendiliğinden açılacak.\n\nFirst-time setup in progress (3–10 minutes). The program will open automatically when it is done." with title "Dental Trueness Analyzer" buttons {"Tamam / OK"} default button 1 giving up after 30' >/dev/null 2>&1 &
+  rm -rf "$VENV"
+  if ! "$PY" -m venv "$VENV"; then
+    alert "Python ortamı oluşturulamadı.\nCould not create the Python environment.\n\nAyrıntı / details: $LOG"
+    exit 1
+  fi
+  "$VENV/bin/python" -m pip install --upgrade pip
+  if ! "$VENV/bin/python" -m pip install -r "$SRC/requirements.txt"; then
+    alert "Kütüphaneler kurulamadı. İnternet bağlantınızı kontrol edip uygulamayı yeniden açın.\nLibrary installation failed. Check your internet connection and reopen the app.\n\nAyrıntı / details: $LOG"
+    rm -rf "$VENV"
+    exit 1
+  fi
+  echo "$REQ_SUM" > "$STAMP"
+  /usr/bin/osascript -e 'display notification "Kurulum tamamlandı / Setup complete" with title "Dental Trueness Analyzer"' >/dev/null 2>&1
+fi
+
+cd "$SRC" || exit 1
+"$VENV/bin/python" app.py
+STATUS=$?
+if [ $STATUS -ne 0 ]; then
+  alert "Program beklenmedik şekilde kapandı.\nThe program closed unexpectedly.\n\nAyrıntı / details:\n$LOG_DIR"
+fi
+exit $STATUS
